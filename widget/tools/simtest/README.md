@@ -2,7 +2,7 @@
 
 These scripts drive the Connect IQ simulator without a person at the keyboard: they push a build,
 press the device's buttons, read the screen, and check what the widget sent to a mock Home Assistant.
-91 scenarios over eight devices cover the lock confirmation, Wi-Fi/LTE execution, the loopback-http
+102 scenarios over eight devices cover the lock confirmation, Wi-Fi/LTE execution, the loopback-http
 exception, the launch wait, the timer fix, the date/time editor, the entity storage, the glance, the
 nested groups (sub-menus for old-style groups inside the imported one) and the background refresh. They have
 found five defects that the compiler cannot see: the sync-mode crash, the truncated Wi-Fi/LTE
@@ -126,6 +126,12 @@ always loaded there and the run always meets a running widget. Data queued for t
 app that is not running cannot be produced in the simulator. `Background.exit()` takes about 2 kB on
 that device (22 entities with 45-character ids fit, 30 do not); `f5x_bg_handover_trimmed` checks that
 the run then hands over what fits.
+
+The feature `background refresh review` (`uv run run.py "background refresh review"`) holds the scenarios
+written while the background refresh was reviewed. Eight of them fail until its defects are fixed: a run
+that puts back a state the user has just changed (`f7_bg_press_during_run_*`), a lock or cover that stays
+on its way (`f7_bg_transitional_*`), and a run that ends at one large response (`*_bg_large_response`).
+Three pass: `f7_bg_transitional_control` and the watchdog checks `fr_bg_long_*`.
 
 `f7_bg_oauth` and `f7_bg_oauth_expired` log in through the simulator's OAuth window, a WebKit view
 that loads the TLS mock's `/auth/authorize` (which sends it straight on to the widget's callback with

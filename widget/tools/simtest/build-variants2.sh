@@ -42,6 +42,7 @@ V[bigrel]="group=big"
 # (the mock approves it at once, see mock_ha.py /auth/authorize)
 V[bg]="backgroundRefresh=5"
 V[bgrefresh]="backgroundRefresh=5 refresh=true"
+V[bgbig]="backgroundRefresh=5 group=big"
 V[bgoauth]="backgroundRefresh=5 accessToken="
 FULL="fenix7x venusq2 edge1040 fr255"
 LOW="instinct2x vivoactive3"
@@ -52,6 +53,7 @@ ONLY[big]="fr255 instincte45mm"
 ONLY[bigrel]="fr255"
 ONLY[bg]="fenix7x fenix5x instincte45mm instinct2x"
 ONLY[bgrefresh]="fenix7x"
+ONLY[bgbig]="fr255"
 ONLY[bgoauth]="fenix7x"
 RELEASE_FULL="instincte45mm"        # full-memory devices that get release builds only
 {

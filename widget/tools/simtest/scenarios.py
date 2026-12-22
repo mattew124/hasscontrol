@@ -27,6 +27,7 @@ the only way to reach the PIN digit wheel):
 """
 import datetime as _dt
 import io
+import json
 import os
 import re
 import subprocess
@@ -4304,3 +4305,442 @@ def ie_bg_not_built(sim, rep):
 def i2_bg_not_built(sim, rep):
     """The 64 KB build has no background refresh either."""
     bg_not_built(sim, rep)
+
+
+# ---------------------------------------------------------------------------- background refresh: review
+# Three defects found while reviewing the background refresh.  Every scenario asserts what the widget should
+# do, so it fails as long as the defect is there.  The exceptions pass already: f7_bg_transitional_control, the
+# comparison with the widget's own refresh, and the two fr_bg_long_* at the end, which check the watchdog.
+#
+# A press during a run.  The run fetches one entity after the other and hands all of them over at its end,
+# seconds later on a real phone link.  What the user switched in between is newer than what the run read.
+# The last entity's response is held back, so that the run is still busy when the button is pressed; the
+# path of the service call (/api/services/...) does not contain that entity, so the press is not held.
+#
+# The card shows a light's or a lock's state by its icon alone.  A scenario takes the icon of the two states
+# while they are known to be right - before the press, and after Home Assistant confirmed it - and names the
+# later ones after the one they look like.
+BG_LAST = BG_FETCHED[-1]
+
+
+def bg_icon(sim, img=None):
+    """The part of the entity card with the icon, as an array."""
+    img = img if img is not None else sim.display_shot()
+    w, h = img.size
+    return np.asarray(img.crop((int(w * 0.36), int(h * 0.17), int(w * 0.64), int(h * 0.43))).convert("RGB")).astype(int)
+
+
+def bg_state(sim, icons, img=None):
+    """Which of `icons` ({state: array}) the card shows now, or None when it is none of them."""
+    now = bg_icon(sim, img)
+    best = min(icons, key=lambda k: np.abs(now - icons[k]).mean())
+    return best if np.abs(now - icons[best]).mean() < 2 else None
+
+
+def bg_wait_state(sim, icons, state, timeout=6.0):
+    """Poll the card until it shows `state`; returns what it shows in the end."""
+    end = time.time() + timeout
+    while True:
+        got = bg_state(sim, icons)
+        if got == state or time.time() >= end:
+            return got
+        time.sleep(0.3)
+
+
+def bg_note(rep, t0, text):
+    """A line of the report's timeline."""
+    rep.step(f"t={time.time() - t0:5.1f} s: {text}")
+
+
+def bg_mock_log(rep, m, since, t0, what):
+    """The mock's request log since `since`, with the seconds since t0."""
+    rep.step(f"mock log, {what}: " + "; ".join(
+        f"{r['ts'] - t0:.1f} s {r['method']} {r['path']} {r['body'] or ''} -> {r['status']}"
+        for r in m.requests(since)))
+
+
+def bg_press_during_run(sim, rep, m, entity, name, before, after, service):
+    """Open the card of `entity`, start a background run, switch the entity while the run is busy with its
+    last request, and let the run end.  Returns (time of the event, {state: icon})."""
+    rep.check(goto_name(sim, name, limit=16), f"{name} selected")
+    time.sleep(1)
+    icons = {before: bg_icon(sim, snap(sim, rep, before))}
+    m.delay(12, path=BG_LAST)
+    mark = sim.log_mark()
+    t0 = time.time()
+    sim.background_event()
+    got = m.wait_request(re.escape(BG_LAST) + "$", timeout=15, since=t0)
+    rep.check(got is not None, f"the run fetched everything up to {BG_LAST}, which is held back 12 s")
+    bg_note(rep, t0, f"the run waits for {BG_LAST}")
+    sim.select()
+    call = m.wait_request(f"/api/services/{service}$", timeout=6, since=t0)
+    rep.check(call is not None, f"the press sent {service}", str(services_called(m, t0)))
+    time.sleep(2)                       # the loader is gone
+    icons[after] = bg_icon(sim, snap(sim, rep, f"{after}-after-the-press"))
+    rep.check(np.abs(icons[after] - icons[before]).mean() > 2, f"the card changed from {before} to {after}")
+    rep.check(sim.wait_log(r"Background states applied", timeout=0.1, since=mark) is None,
+              "the run has not ended yet")
+    done = sim.wait_log(r"Background states applied: (\d+)", timeout=20, since=mark)
+    bg_note(rep, t0, f"the run ended, {done.group(1) if done else 'no'} states applied; "
+                     f"Home Assistant: {m.state(entity)}")
+    m.delay(0)
+    time.sleep(1.5)
+    return t0, icons
+
+
+def bg_press_scenario(sim, rep, entity, name, before, after, services):
+    """See the scenarios below."""
+    m = sim.mock_https
+    crash_mark = bg_first_launch(sim, rep, m)
+    # 1: the press, the end of the run, 20 s, the next press
+    t0, icons = bg_press_during_run(sim, rep, m, entity, name, before, after, services[0])
+    got = bg_wait_state(sim, icons, after, timeout=2)
+    bg_note(rep, t0, f"the card shows {got}")
+    rep.check(got == after, f"the end of the run leaves the card at {after}", f"shows {got}")
+    snap(sim, rep, "after-the-run")
+    time.sleep(20)
+    got = bg_state(sim, icons)
+    bg_note(rep, t0, f"20 s later the card shows {got}, Home Assistant: {m.state(entity)}")
+    rep.check(m.state(entity) == after, f"Home Assistant holds {after}", m.state(entity))
+    rep.check(got == after, f"20 s later the card shows {after}", f"shows {got}")
+    snap(sim, rep, "20-s-later")
+    bg_mock_log(rep, m, t0, t0, "from the background event on")
+    since = time.time()
+    sim.select()
+    m.wait_request(r"/api/services/", timeout=6, since=since)
+    calls = [p.split("/api/services/")[1] for _, p, _ in services_called(m, since)]
+    bg_note(rep, t0, f"the next press sent {calls}")
+    rep.check(calls == [services[1]], f"the next press sends {services[1]}", str(calls))
+    time.sleep(5)
+    # 2: the same again, then a launch without the phone
+    rep.step("--- the same again, and then the next launch without the phone")
+    m.set(entity, before)
+    bg_close(sim)
+    launched, gets, _ = bg_relaunch(sim, m)
+    rep.check(launched, "the widget opened again")
+    t0, icons = bg_press_during_run(sim, rep, m, entity, name, before, after, services[0])
+    time.sleep(4)                       # the records are written a moment later (:bgStore)
+    sim.set_ble("Not Connected")
+    try:
+        bg_close(sim)
+        since = time.time()
+        rep.check(sim.launch(), "the widget opened without the phone")
+        time.sleep(3)
+        rep.check(goto_name(sim, name, limit=16), f"{name} selected")
+        got = bg_wait_state(sim, icons, after, timeout=3)
+        bg_note(rep, t0, f"launched without the phone: the card shows {got}, Home Assistant: {m.state(entity)}")
+        rep.check(got == after, f"the launch without the phone shows {after}", f"shows {got}")
+        snap(sim, rep, "launch-without-phone")
+        rep.check(not m.requests(since), "nothing was sent without the phone")
+    finally:
+        sim.set_ble("Connected")
+    check_no_crash(rep, sim, crash_mark)
+
+
+@scenario("fenix7x", "f7_bg_press_during_run_light", "background refresh review")
+def f7_bg_press_during_run_light(sim, rep):
+    """A light switched off while a background run is under way: the run read it as "on" before the press
+    and must not put that back when it ends - not on the card, not in the service the next press sends, not
+    in the stored list the next launch opens on."""
+    bg_press_scenario(sim, rep, "light.kitchen", "Kitchen", "on", "off", ("light/turn_off", "light/turn_on"))
+
+
+@scenario("fenix7x", "f7_bg_press_during_run_lock", "background refresh review")
+def f7_bg_press_during_run_lock(sim, rep):
+    """The same with a lock: unlocked while the run is under way, it must not be shown as locked again."""
+    bg_press_scenario(sim, rep, "lock.front_door", "Front Door", "locked", "unlocked",
+                      ("lock/unlock", "lock/lock"))
+
+
+@scenario("fenix7x", "f7_bg_press_during_run_slow_link", "background refresh review")
+def f7_bg_press_during_run_slow_link(sim, rep):
+    """The light again, with nothing held back but the ordinary delay of a phone link: every request takes
+    0.8 s, so the run of 12 entities takes 10 s, and the light is switched off right after the run read it."""
+    m = sim.mock_https
+    crash_mark = bg_first_launch(sim, rep, m)
+    rep.check(goto_name(sim, "Kitchen", limit=16), "Kitchen selected")
+    time.sleep(1)
+    icons = {"on": bg_icon(sim, snap(sim, rep, "on"))}
+    m.delay(0.8)
+    mark = sim.log_mark()
+    t0 = time.time()
+    sim.background_event()
+    after_light = BG_FETCHED[BG_FETCHED.index("light.kitchen") + 1]
+    got = m.wait_request(re.escape(after_light) + "$", timeout=20, since=t0)
+    rep.check(got is not None, f"the run has read the light and asks for {after_light}")
+    sim.select()
+    call = m.wait_request(r"/api/services/light/turn_off$", timeout=6, since=t0)
+    rep.check(call is not None, "the press sent light/turn_off", str(services_called(m, t0)))
+    time.sleep(2.5)
+    icons["off"] = bg_icon(sim, snap(sim, rep, "off-after-the-press"))
+    rep.check(np.abs(icons["off"] - icons["on"]).mean() > 2, "the card changed from on to off")
+    rep.check(sim.wait_log(r"Background states applied", timeout=0.1, since=mark) is None,
+              "the run has not ended yet")
+    done = sim.wait_log(r"Background states applied: (\d+)", timeout=20, since=mark)
+    bg_note(rep, t0, f"the run ended, {done.group(1) if done else 'no'} states applied")
+    m.delay(0)
+    time.sleep(3)
+    got = bg_state(sim, icons)
+    rep.check(got == "off", "the end of the run leaves the card at off",
+              f"shows {got}, Home Assistant: {m.state('light.kitchen')}")
+    snap(sim, rep, "after-the-run")
+    bg_mock_log(rep, m, t0, t0, "from the background event on")
+    check_no_crash(rep, sim, crash_mark)
+
+
+# A state on its way (locking, opening, ...).  A refresh that meets one looks again 2 s later until it has
+# settled (Hass._refreshPendingEntities(), :transitional).
+def bg_transitional_scenario(sim, rep, entity, name, on_its_way, settled):
+    """A run meets `entity` on its way while its card is on screen; Home Assistant settles 3 s later."""
+    m = sim.mock_https
+    crash_mark = bg_first_launch(sim, rep, m)
+    rep.check(goto_name(sim, name, limit=16), f"{name} selected")
+    time.sleep(1)
+    icons = {settled: bg_icon(sim, snap(sim, rep, settled))}
+    m.set(entity, on_its_way)
+    mark = sim.log_mark()
+    t0 = time.time()
+    sim.background_event()
+    done = sim.wait_log(r"Background states applied: (\d+)", timeout=20, since=mark)
+    rep.check(done is not None, "the run's states were applied to the open widget")
+    time.sleep(1)
+    icons[on_its_way] = bg_icon(sim, snap(sim, rep, on_its_way))
+    rep.check(np.abs(icons[on_its_way] - icons[settled]).mean() > 2, f"the card shows {on_its_way}")
+    m.set(entity, settled)
+    t1 = time.time()
+    bg_note(rep, t0, f"Home Assistant: {settled}")
+    got = bg_wait_state(sim, icons, settled, timeout=30)
+    bg_note(rep, t0, f"{time.time() - t1:.0f} s after Home Assistant settled the card shows {got}")
+    rep.check(got == settled, f"the card follows to {settled} within 30 s", f"shows {got}")
+    snap(sim, rep, "30-s-later")
+    bg_mock_log(rep, m, t0, t0, "from the background event on")
+    return m, crash_mark, t0
+
+
+@scenario("fenix7x", "f7_bg_transitional_lock", "background refresh review")
+def f7_bg_transitional_lock(sim, rep):
+    """A background run that reads a lock as "locking" while the widget is open: the card has to follow
+    once the lock is locked, and a press then has to reach it - not "Lock is busy"."""
+    m, crash_mark, t0 = bg_transitional_scenario(sim, rep, "lock.front_door", "Front Door", "locking", "locked")
+    since = time.time()
+    sim.select()
+    time.sleep(1)
+    img = snap(sim, rep, "after-a-press")
+    bg_note(rep, t0, f"a press: {sim.ocr(img)!r}, sent {services_called(m, since)}")
+    rep.check(m.wait_request(r"/api/services/lock/unlock$", timeout=5, since=since) is not None,
+              "a press on the locked lock sends lock/unlock", repr(sim.ocr(img)))
+    check_no_crash(rep, sim, crash_mark)
+
+
+@scenario("fenix7x", "f7_bg_transitional_control", "background refresh review")
+def f7_bg_transitional_control(sim, rep):
+    """For comparison: the widget's own refresh at launch reads the lock as "locking" and follows it."""
+    m = sim.mock_https
+    crash_mark = bg_first_launch(sim, rep, m)
+    rep.check(goto_name(sim, "Front Door", limit=16), "Front Door selected")
+    time.sleep(1)
+    icons = {"locked": bg_icon(sim, snap(sim, rep, "locked"))}
+    m.set("lock.front_door", "locking")
+    t0 = time.time()
+    bg_close(sim)
+    launched = sim.launch()             # not bg_relaunch(): it waits for quiet, and this refresh goes on
+    time.sleep(6)
+    rep.check(launched and goto_name(sim, "Front Door", limit=16), "Front Door selected after a new launch")
+    time.sleep(1)
+    icons["locking"] = bg_icon(sim, snap(sim, rep, "locking"))
+    rep.check(np.abs(icons["locking"] - icons["locked"]).mean() > 2, "the card shows locking")
+    m.set("lock.front_door", "locked")
+    t1 = time.time()
+    got = bg_wait_state(sim, icons, "locked", timeout=30)
+    rep.check(got == "locked", "the card follows to locked within 30 s", f"shows {got} after {time.time() - t1:.1f} s")
+    bg_mock_log(rep, m, t1 - 10, t0, "the lock is asked for until it has settled")
+    check_no_crash(rep, sim, crash_mark)
+
+
+@scenario("fenix7x", "f7_bg_transitional_cover", "background refresh review")
+def f7_bg_transitional_cover(sim, rep):
+    """The same with a garage door read as "opening"."""
+    m, crash_mark, t0 = bg_transitional_scenario(sim, rep, "cover.garage", "Garage", "opening", "closed")
+    check_no_crash(rep, sim, crash_mark)
+
+
+@scenario("fenix7x", "f7_bg_transitional_own_press", "background refresh review")
+def f7_bg_transitional_own_press(sim, rep):
+    """The two together: a press on the lock while the run is busy with an entity before it.  The run then
+    reads the lock as "unlocking" - what the press itself started - and hands that over at its end."""
+    m = sim.mock_https
+    crash_mark = bg_first_launch(sim, rep, m)
+    rep.check(goto_name(sim, "Front Door", limit=16), "Front Door selected")
+    time.sleep(1)
+    icons = {"locked": bg_icon(sim, snap(sim, rep, "locked"))}
+    m.delay(6, path="sensor.temperature")
+    mark = sim.log_mark()
+    t0 = time.time()
+    sim.background_event()
+    got = m.wait_request(r"sensor\.temperature$", timeout=15, since=t0)
+    rep.check(got is not None, "the run waits for the first entity, held back 6 s")
+    time.sleep(max(0.0, got["ts"] + 3.7 - time.time()))
+    sim.select()
+    call = m.wait_request(r"/api/services/lock/unlock$", timeout=6, since=t0)
+    rep.check(call is not None, "the press sent lock/unlock", str(services_called(m, t0)))
+    time.sleep(1)
+    icons["unlocked"] = bg_icon(sim, snap(sim, rep, "unlocked-after-the-press"))
+    rep.check(np.abs(icons["unlocked"] - icons["locked"]).mean() > 2, "the card changed from locked to unlocked")
+    done = sim.wait_log(r"Background states applied: (\d+)", timeout=20, since=mark)
+    bg_note(rep, t0, f"the run ended, {done.group(1) if done else 'no'} states applied; "
+                     f"Home Assistant: {m.state('lock.front_door')}")
+    m.delay(0)
+    time.sleep(20)
+    got = bg_state(sim, icons)
+    bg_note(rep, t0, f"20 s later the card shows {got or 'neither'}, Home Assistant: {m.state('lock.front_door')}")
+    snap(sim, rep, "20-s-later")
+    rep.check(got == "unlocked", "the card shows unlocked", f"shows {got or 'neither locked nor unlocked'}")
+    bg_mock_log(rep, m, t0, t0, "from the background event on")
+    since = time.time()
+    sim.select()
+    time.sleep(1)
+    img = snap(sim, rep, "after-a-press")
+    rep.check(m.wait_request(r"/api/services/lock/lock$", timeout=5, since=since) is not None,
+              "the next press sends lock/lock", f"{services_called(m, since)} {sim.ocr(img)!r}")
+    check_no_crash(rep, sim, crash_mark)
+
+
+# One entity with a large response.  Price sensors carry their price list as an attribute, WLED lights their
+# effects: tens of kB of JSON for one state.  The background process has 64 kB (fenix 7X) or 32 kB
+# (fenix 5X) for everything.
+BG_PRICE = "sensor.electricity_price"
+BG_PRICE_ATTRS = {"friendly_name": "Electricity price", "unit_of_measurement": "€/kWh", "device_class": "monetary"}
+
+
+def bg_prices(n):
+    """The attributes of a price sensor with n quarter-hour prices, in the form the EPEX Spot integration uses."""
+    t = _dt.datetime(2026, 12, 22, tzinfo=_dt.timezone(_dt.timedelta(hours=1)))
+    q = _dt.timedelta(minutes=15)
+    return dict(BG_PRICE_ATTRS, data=[{"start_time": (t + i * q).isoformat(), "end_time": (t + (i + 1) * q).isoformat(),
+                                       "price_per_kwh": round(0.1 + (i * 37 % 100) / 1000, 5)} for i in range(n)])
+
+
+def bg_size(m, entity):
+    """Length of the mock's answer for `entity` in bytes."""
+    st = m.state()[entity]
+    return len(json.dumps({"entity_id": entity, "state": st["state"], "attributes": st["attributes"],
+                           "last_changed": "2026-11-01T00:00:00+00:00", "last_updated": "2026-11-01T00:00:00+00:00"}))
+
+
+def bg_large_scenario(sim, rep, prices):
+    """A price sensor whose response the background process cannot take, first in the group: the run has to go on
+    behind it, as the widget's own refresh at launch does.  The import sees a short response: on the fenix 7X the
+    refresh right after an import ends at the large one with an error on screen, as it does without the
+    background refresh (Hass._commitImport(): refreshAllEntities(false))."""
+    m = sim.mock_https
+    crash_mark = sim.crash_mark()
+    m.reset()
+    order = [BG_PRICE] + BG_ORDER
+    m.set(BG_PRICE, "0.12", BG_PRICE_ATTRS)
+    m.set("group.garmin", "on", {"entity_id": order})
+    since = time.time()
+    sim.push(f"{VARIANTS}/bg-{sim.device}.prg")
+    rep.check(sim.launch(), "the widget opened")
+    wait_quiet(m, since, quiet=4)
+    time.sleep(3)
+    gets = state_gets(m, since)
+    rep.check(gets == ["group.garmin"] + order, "the first launch imported the group", f"{len(gets)}: {gets}")
+    m.set(BG_PRICE, "0.12", bg_prices(prices))
+    rep.step(f"the response of {BG_PRICE}: {bg_size(m, BG_PRICE)} bytes ({prices} prices)")
+    since = time.time()                 # from the push on: it starts the widget at once on the fenix 5X
+    bg_close(sim)
+    launched, _, _ = bg_relaunch(sim, m)
+    gets = state_gets(m, since)
+    rep.check(launched, "the widget opened again")
+    rep.check(sorted(gets) == sorted(order), "the widget's own refresh went on behind the large response",
+              f"{len(gets)}: {gets}")
+    rep.step(f"its response codes: {re.findall(r'onWebResponse code=(-?[0-9]+)', sim.applog())}")
+    if not sim.dev.glance_kb:
+        sim.select()                    # the loop page of a device without glances
+        time.sleep(1)
+    sim.next_page()
+    ok, txt = wait_card(sim, ["21.5"], timeout=5)
+    rep.check(ok, "the second card shows the temperature", repr(txt))
+    snap(sim, rep, "before-the-run")
+    m.set("sensor.temperature", "25.0", {"friendly_name": "Temperature", "unit_of_measurement": "°C",
+                                         "device_class": "temperature"})
+    mark = sim.log_mark()
+    since = time.time()
+    sim.background_event()
+    wait_quiet(m, since, quiet=5, idle=20)
+    gets = state_gets(m, since)
+    done = sim.wait_log(r"Background states applied: (\d+)", timeout=3, since=mark)
+    applied = int(done.group(1)) if done else 0
+    rep.check(sorted(gets) == sorted([BG_PRICE] + BG_FETCHED), "the background run fetched the entities behind it too",
+              f"{len(gets)} of {len(BG_FETCHED) + 1} requests: {gets}")
+    rep.check(applied >= len(BG_FETCHED), "and the widget applied their states", f"{applied} of {len(BG_FETCHED)}")
+    ok, txt = wait_card(sim, ["25.0"], timeout=5)
+    rep.check(ok, "the card shows the temperature the run should have brought", repr(txt))
+    snap(sim, rep, "after-the-run")
+    check_no_crash(rep, sim, crash_mark)
+
+
+@scenario("fenix7x", "f7_bg_large_response", "background refresh review")
+def f7_bg_large_response(sim, rep):
+    """21 kB, two days of quarter-hour prices: more than the simulator lets any request take (-402)."""
+    bg_large_scenario(sim, rep, 192)
+
+
+@scenario("fenix5x", "f5x_bg_large_response", "background refresh review")
+def f5x_bg_large_response(sim, rep):
+    """5.5 kB, two days of hourly prices: too much for the 32 kB of the background process (-403), no trouble
+    for the widget."""
+    bg_large_scenario(sim, rep, 48)
+
+
+# The watchdog.  The Forerunner 255 ends a callback after 120000 bytecode instructions, and the background
+# states are applied in the callback that loads the last part of the stored list.
+def bg_long_list(sim, rep, setup, total):
+    """Import the `total` entities `setup` puts into the mock, run the background refresh with the widget
+    closed, and launch twice on the 40 states it stored."""
+    m = sim.mock_https
+    crash_mark = sim.crash_mark()
+    since, _, launched = nested_launch(sim, m, variant="bgbig", setup=setup, quiet=8)
+    rep.check(launched, "the widget opened")
+    time.sleep(4)
+    n = len(set(state_gets(m, since)))
+    rep.check(n >= total, "the first launch imported and refreshed the list", f"{n} distinct requests")
+    bg_close(sim, variant="bgbig")
+    since = time.time()
+    sim.background_event()
+    wait_quiet(m, since, quiet=4, idle=25)
+    gets = state_gets(m, since)
+    rep.check(len(gets) == 40, "the run fetched 40 entities", str(len(gets)))
+    for i in (1, 2):
+        since = time.time()
+        rep.check(sim.launch(), f"launch {i} on the stored states opened")
+        got = sim.wait_log(r"Background states applied: (\d+)", timeout=8)
+        rep.check(got is not None, f"launch {i}: the background states were applied", got.group(0) if got else "")
+        wait_quiet(m, since, quiet=6, idle=60)
+        time.sleep(4)
+        gets = state_gets(m, since)
+        rep.check(len(set(gets)) >= total and len(gets) == len(set(gets)),
+                  f"launch {i}: every entity was refreshed once", f"{len(gets)} requests, {len(set(gets))} distinct")
+        snap(sim, rep, f"launch-{i}")
+        check_no_crash(rep, sim, crash_mark)
+        bg_close(sim, variant="bgbig")
+
+
+def flat_72(m):
+    """group.big as a flat list of 72 switches."""
+    ids = [f"switch.s_{i:03d}" for i in range(72)]
+    for i, e in enumerate(ids):
+        m.set(e, "on" if i % 2 else "off", {"friendly_name": f"Switch {i}"})
+    m.set("group.big", "on", {"entity_id": ids})
+
+
+@scenario("fr255", "fr_bg_long_nested", "background refresh review")
+def fr_bg_long_nested(sim, rep):
+    """250 entities in 12 groups: the last load step applies 40 background states."""
+    bg_long_list(sim, rep, make_tree, 250)
+
+
+@scenario("fr255", "fr_bg_long_flat", "background refresh review")
+def fr_bg_long_flat(sim, rep):
+    """72 switches, the longest list getInitialView() loads in one go, with 40 background states on top."""
+    bg_long_list(sim, rep, flat_72, 72)
