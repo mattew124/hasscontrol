@@ -445,6 +445,7 @@ Actions you take without the phone (and without Wi-Fi/LTE) still show `Phone not
 
 Limits:
 
+- **The question can be turned off** with `Ask before sending an action over Wi-Fi/LTE`; the sync then starts as soon as you select the entity. The [lock confirmation](#lock-confirmation) is a separate setting and is still asked.
 - **Actions only.** Entity states are not refreshed over Wi-Fi/LTE: you see and act on the last states known from the phone. Toggling uses those states, so e.g. a light already switched on elsewhere may be switched on again rather than off.
 - **Slow.** The watch first has to join your Wi-Fi access point (or the LTE network), which takes a while, and Wi-Fi/LTE use costs battery. Treat it as a last resort, not a way of operating.
 - **https only**, and the watch does the TLS handshake itself. Some Garmin models only offer cipher suites without forward secrecy over Wi-Fi, which many servers (Nabu Casa, Cloudflare, current nginx/Apache defaults) refuse - see the [FAQ](#wi-filte-the-sync-fails-with-unknown-error-0). An `http://localhost` host cannot be used here.

@@ -206,7 +206,8 @@ module WifiLte {
   }
 
   // Asks before switching the radio on: it is slow, costs battery, and the
-  // system sync screen takes over the watch meanwhile.
+  // system sync screen takes over the watch meanwhile. With the
+  // "wifiLteConfirmation" setting off, the command is started right away.
   //
   // `command` is what HassSyncDelegate.onStartSync() sends: "id" and
   // "domain", plus either "action" (a Client.ENTITY_ACTION_*, sent through
@@ -218,6 +219,13 @@ module WifiLte {
   // single short line (see offerService()).
   function offer(command, text, question) {
     command["msg"] = text;
+
+    if (Utils.getProperty("wifiLteConfirmation", true) == false) {
+      // Nothing for launchSync() to wait for.
+      _confirmation = null;
+      start(command);
+      return;
+    }
 
     // The question leads with Wi-Fi/LTE rather than ending on it: Garmin's confirmation screen
     // fits about two lines, and with the action first ("Turning off / Kitchen / via Wi-Fi/LTE?")
