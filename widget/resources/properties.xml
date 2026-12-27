@@ -18,6 +18,7 @@
         <property id="lockConfirmation" type="number">0</property>
         <property id="lockPin" type="string"></property>
         <property id="wifiLteExecution" type="boolean">false</property>
+        <property id="wifiLteConfirmation" type="boolean">true</property>
     </properties>
 
     <strings>
@@ -41,6 +42,7 @@
        <string id="lockPin_title">Lock PIN (4 digits) (not on low-memory watches)</string>
        <string id="lockPin_error">The PIN must be exactly 4 digits (0-9)</string>
        <string id="wifiLteExecution_title">Send actions over Wi-Fi/LTE when the phone is not connected (watches with the sync API only; not on low-memory watches)</string>
+       <string id="wifiLteConfirmation_title">Ask before sending an action over Wi-Fi/LTE</string>
     </strings>
 
     <settings>
@@ -94,6 +96,9 @@
             <settingConfig type="password" maxLength="4" errorMessage="@Strings.lockPin_error" />
         </setting>
         <setting propertyKey="@Properties.wifiLteExecution" title="@Strings.wifiLteExecution_title">
+            <settingConfig type="boolean" />
+        </setting>
+        <setting propertyKey="@Properties.wifiLteConfirmation" title="@Strings.wifiLteConfirmation_title">
             <settingConfig type="boolean" />
         </setting>
     </settings>
