@@ -1892,6 +1892,52 @@ module Hass {
     client.reportBatteryValue(entity_id, Utils.method(Hass, :_onBatteryUpdate));
   }
 
+  // Reports the battery level the way the settings ask for: to a webhook
+  // ("batteryWebhookId", works with a token that is not an administrator's) or
+  // else to the "report_battery_id" sensor. Returns false when neither is set,
+  // and `callback` is then not called.
+  (:fullmem)
+  function reportBattery(callback) {
+    var webhook = Utils.getProperty("batteryWebhookId", "");
+
+    if (webhook != null && webhook.length() > 0) {
+      client.reportBatteryWebhook(webhook, callback);
+      return true;
+    }
+
+    var entityId = Utils.getProperty("report_battery_id", "");
+
+    if (entityId != null && entityId.length() > 0) {
+      client.reportBatteryValue(entityId, callback);
+      return true;
+    }
+
+    return false;
+  }
+
+  (:fullmem)
+  function isSyncAfterAction() {
+    return Utils.getProperty("syncAfterAction", false) == true;
+  }
+
+  // "syncAfterAction": after an action sent through the phone, reports the
+  // battery level and reads every state again. Returns true when it did.
+  (:fullmem)
+  function syncAfterAction() {
+    if (!isSyncAfterAction()) {
+      return false;
+    }
+
+    reportBattery(Utils.method(Hass, :_onBatteryUpdate));
+    refreshAllEntities(true);
+    return true;
+  }
+
+  (:lowmem)
+  function syncAfterAction() {
+    return false;
+  }
+
   function onToggleEntityStateCompleted(error, data) {
     if (error != null) {
       App.getApp().viewController.removeLoaderImmediate();
@@ -1919,12 +1965,13 @@ module Hass {
 
         storeEntities();
         Ui.requestUpdate();
-      } else {
+      } else if (!_isSyncingAfterAction()) {
         refreshEntity(entity, Utils.method(Hass, :_refreshPendingEntities));
       }
     }
 
     App.getApp().viewController.removeLoader();
+    syncAfterAction();
 
     // Check if we should exit after action
     if (Utils.getProperty("closeAfterAction", false)) {
@@ -1934,6 +1981,16 @@ module Hass {
       // has a key of its own, so none replaces or cancels another.
       Scheduler.schedule(:exitAfterAction, Utils.method(Hass, :exitApplication), 2000);
     }
+  }
+
+  (:fullmem)
+  function _isSyncingAfterAction() {
+    return isSyncAfterAction();
+  }
+
+  (:lowmem)
+  function _isSyncingAfterAction() {
+    return false;
   }
 
   function exitApplication() {
@@ -1965,6 +2022,7 @@ module Hass {
     }
 
     App.getApp().viewController.removeLoader();
+    syncAfterAction();
   }
 
   (:fullmem)
@@ -2014,6 +2072,7 @@ module Hass {
     }
 
     App.getApp().viewController.removeLoader();
+    syncAfterAction();
   }
 
   (:fullmem)
@@ -2073,6 +2132,7 @@ module Hass {
     }
 
     App.getApp().viewController.removeLoader();
+    syncAfterAction();
   }
 
   // Sets a date/time entity to `fields` ([year, month, day, hour, minute],
