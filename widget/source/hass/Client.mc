@@ -258,6 +258,27 @@ module Hass {
             );
         }
 
+        // POSTs the level to a Home Assistant webhook, which an automation or
+        // template sensor turns into a state. Needs no administrator.
+        (:fullmem)
+        function reportBatteryWebhook(webhookId, callback) {
+            if (validateSettings(callback) != null) {
+                return;
+            }
+
+            makeAuthenticatedWebRequest(
+                _baseUrl + "/api/webhook/" + webhookId,
+                {
+                    "battery" => System.getSystemStats().battery.toNumber()
+                },
+                {
+                    :method => Comm.HTTP_REQUEST_METHOD_POST,
+                    :context => {}
+                },
+                callback
+            );
+        }
+
         function reportBatteryValue(entity_id, callback) {
             var state = System.getSystemStats().battery.toNumber();
             makeAuthenticatedWebRequest(

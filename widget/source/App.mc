@@ -246,10 +246,7 @@ class HassControlApp extends App.AppBase {
       Utils.logMem("startupWork: refreshStarted", null);
     }
 
-    var battery_entity_id = Utils.getProperty("report_battery_id", "");
-    if (battery_entity_id != null && battery_entity_id.length() > 0) {
-      Hass.reportBatteryValue(battery_entity_id);
-    }
+    Hass.reportBattery(Utils.method(Hass, :_onBatteryUpdate));
   }
 
   // The 64 KB tier has no nested groups to import (its import leaves groups
@@ -292,7 +289,10 @@ class HassControlApp extends App.AppBase {
 
     var batteryId = Utils.getProperty("report_battery_id", "");
 
-    if (!isLoggedIn() && (batteryId == null || batteryId.length() == 0)) {
+    var webhookId = Utils.getProperty("batteryWebhookId", "");
+
+    if (!isLoggedIn() && (batteryId == null || batteryId.length() == 0)
+        && (webhookId == null || webhookId.length() == 0)) {
       // Nothing to send, nothing to wait for.
       return;
     }

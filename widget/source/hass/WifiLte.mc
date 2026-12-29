@@ -534,11 +534,16 @@ class WifiLteConfirmDelegate extends Ui.ConfirmationDelegate {
 class HassSyncDelegate extends Communications.SyncDelegate {
   hidden var _mDone;
   hidden var _mExit;
+  // The action went through; what follows only reads back ("syncAfterAction").
+  hidden var _mSent;
+  hidden var _mIndex;
 
   function initialize() {
     SyncDelegate.initialize();
     _mDone = false;
     _mExit = false;
+    _mSent = false;
+    _mIndex = 0;
   }
 
   // Asked before a sync - presumably before the automatic ones too, which
@@ -642,7 +647,57 @@ class HassSyncDelegate extends Communications.SyncDelegate {
       Utils.debugLog("applyResult: ", e, null);
     }
 
+    _mSent = true;
+
+    // Wi-Fi is up only for as long as the sync runs, so this is the chance to
+    // read the states back.
+    if (Hass.isSyncAfterAction()) {
+      readNext();
+      return;
+    }
+
     finish(null, true);
+  }
+
+  // Reads the entities' states one at a time, then reports the battery level.
+  // A failure never turns the sync into an error: the action has been done.
+  hidden function readNext() {
+    try {
+      var entities = Hass.getEntities();
+
+      if (_mIndex < entities.size() && Utils.freeMemory() >= Hass.MIN_FREE_MEMORY) {
+        Communications.notifySyncProgress(10 + 80 * _mIndex / entities.size());
+        var entity = entities[_mIndex];
+        _mIndex++;
+        Hass.refreshEntity(entity, method(:onEntityRead));
+        return;
+      }
+
+      // The names given in the "scenes" setting take precedence again.
+      Hass.loadScenesFromSettings();
+      Hass.storeEntities();
+
+      if (Hass.reportBattery(method(:onBatteryReported))) {
+        return;
+      }
+    } catch (e) {
+      Utils.debugLog("readNext: ", e, null);
+    }
+
+    finish(null, true);
+  }
+
+  function onEntityRead(error, entity) {
+    if (!_mDone) {
+      readNext();
+    }
+  }
+
+  // The webhook answers with an empty body, which reads as an error: ignored.
+  function onBatteryReported(error, data) {
+    if (!_mDone) {
+      finish(null, true);
+    }
   }
 
   // The user cancelled the sync, or the system ended it.
@@ -663,7 +718,11 @@ class HassSyncDelegate extends Communications.SyncDelegate {
       Hass.client.onRequestsCancelled();
     }
 
-    finish("Cancelled", false);
+    if (_mSent) {
+      finish(null, true);
+    } else {
+      finish("Cancelled", false);
+    }
   }
 
   // `error` is shown by the system sync screen (null: no error); `success`

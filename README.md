@@ -252,6 +252,10 @@ Because there is no reliable way for the watch to detect whether a display suppo
 
 **Close after action**: When enabled, the widget will automatically close after successfully controlling an entity (turning a light on/off, activating a scene, etc.). This can save battery but requires reopening the widget for additional actions.
 
+**Refresh states and report battery after each action**: Off by default. Also applies to actions sent over Wi-Fi/LTE, which then take longer as the states are read one at a time. With "Close after action" on, an action sent through the phone may close the widget before the refresh has finished.
+
+**Battery webhook**: Instead of the entity name below, give a Home Assistant webhook ID to receive `{"battery": <percent>}`. This works with the token of a user who is not an administrator.
+
 **Auto-close after inactivity**: Configure the number of seconds of inactivity after which the app will automatically close. Set to 0 to disable this feature (default). Valid range is 0-300 seconds. This helps conserve battery by ensuring the widget doesn't stay open indefinitely.
 
 **Battery percentage reporting**: Configure an arbitrary entity name (a-z, 0-9, _) to which the battery status of the watch should be reported.
