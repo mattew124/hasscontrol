@@ -51,7 +51,7 @@
             <settingConfig min="1" max="65535" type="numeric" />
         </setting> -->
         <setting propertyKey="@Properties.accessToken" title="@Strings.access_token">
-            <settingConfig type="alphaNumeric" />
+            <settingConfig type="password" />
         </setting>
         <setting propertyKey="@Properties.scenes" title="@Strings.scenes_title">
             <settingConfig type="alphaNumeric" />
@@ -69,7 +69,7 @@
             <settingConfig type="alphaNumeric" />
         </setting>
         <setting propertyKey="@Properties.additional_header_value" title="@Strings.additional_header_value_title">
-            <settingConfig type="alphaNumeric" />
+            <settingConfig type="password" />
         </setting>
         <setting propertyKey="@Properties.closeAfterAction" title="@Strings.closeAfterAction_title">
             <settingConfig type="boolean" />
